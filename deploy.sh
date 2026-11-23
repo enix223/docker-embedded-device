@@ -16,10 +16,13 @@
 #
 # ADDING A NEW SDK
 # ----------------
-# 1. Add its build script under jieli/ (e.g. jieli/build-ac793.sh).
-# 2. Add one line to IMAGES below: "<target>|<image name>|<build script>".
-# Keep the base image entry first: SDK images are built with
-# BASE_IMAGE=<registry>/<owner>/jieli-build:<tag>.
+# 1. Add its build script (e.g. jieli/build-ac793.sh or
+#    chipintelli/CI13XX/build.sh).
+# 2. Add one line to IMAGES below:
+#       "<target>|<image name>|<build script>|<base image name>"
+#    The base image name is empty for standalone images. Images that depend on
+#    a base are built with BASE_IMAGE=<registry>/<owner>/<base>:<tag>; keep the
+#    base image entry ahead of its dependants (the jieli base is first).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -27,19 +30,20 @@ here="$(cd "$(dirname "$0")" && pwd)"
 REGISTRY="${REGISTRY:-ghcr.io}"
 GHCR_OWNER="${GHCR_OWNER:-enix223}"
 TAG="${TAG:-1.0.0}"
-# The jieli/build-*.sh scripts tag images under this namespace by default.
+# The */*/build*.sh scripts tag images under this namespace by default.
 # Used as a fallback when --push-only is given but the registry-tagged image
 # is not in the local Docker daemon.
 LOCAL_OWNER="${LOCAL_OWNER:-enix223}"
 
-# target|image name|build script, relative to this file. Base image first.
+# target|image name|build script|base image name, relative to this file.
+# The base image name is empty for standalone images. Base images first.
 IMAGES=(
-    "base|jieli-build|jieli/build.sh"
-    "ac63|jieli-ac63-sdk|jieli/build-ac63.sh"
-    "ac791|jieli-ac791-sdk|jieli/build-ac791.sh"
-    "ac792|jieli-ac792-sdk|jieli/build-ac792.sh"
+    "base|jieli-build|jieli/build.sh|"
+    "ac63|jieli-ac63-sdk|jieli/build-ac63.sh|jieli-build"
+    "ac791|jieli-ac791-sdk|jieli/build-ac791.sh|jieli-build"
+    "ac792|jieli-ac792-sdk|jieli/build-ac792.sh|jieli-build"
+    "ci13xx|chipintelli-ci13xx-build|chipintelli/CI13XX/build.sh|"
 )
-BASE_NAME="jieli-build"
 
 build=1
 push=1
@@ -69,7 +73,7 @@ Build and push the images to ${REGISTRY}/${GHCR_OWNER}/<image>:${TAG}.
 
 Targets:
 $(for entry in "${IMAGES[@]}"; do
-      IFS='|' read -r t n _ <<<"$entry"
+      IFS='|' read -r t n _ _ <<<"$entry"
       printf '  %-8s %s\n' "$t" "$n"
   done)
   all      every target above (default)
@@ -84,16 +88,17 @@ Options:
       --list           list targets and exit
   -h, --help           show this help
 
-When an SDK target is deployed, its base image is expected at
-${REGISTRY}/${GHCR_OWNER}/${BASE_NAME}:${TAG}. Deploying "all" builds the
-base first, so this is automatic there.
+Images with a base (see the table above) expect it at
+${REGISTRY}/${GHCR_OWNER}/<base>:${TAG}. Deploying "all" builds each base
+before its dependants, so this is automatic there.
 EOF
 }
 
 list_targets() {
+    printf '%-8s %-26s %-28s %s\n' TARGET IMAGE SCRIPT BASE
     for entry in "${IMAGES[@]}"; do
-        IFS='|' read -r t n s <<<"$entry"
-        printf '%-8s %-20s %s\n' "$t" "$n" "$s"
+        IFS='|' read -r t n s b <<<"$entry"
+        printf '%-8s %-26s %-28s %s\n' "$t" "$n" "$s" "${b:--}"
     done
 }
 
@@ -180,7 +185,7 @@ push_image() {
 }
 
 for entry in "${IMAGES[@]}"; do
-    IFS='|' read -r target name script <<<"$entry"
+    IFS='|' read -r target name script base_name <<<"$entry"
 
     if [ "$select_all" = 0 ]; then
         wanted=0
@@ -191,14 +196,14 @@ for entry in "${IMAGES[@]}"; do
     fi
 
     ref="${REGISTRY}/${GHCR_OWNER}/${name}:${TAG}"
-    base_ref="${REGISTRY}/${GHCR_OWNER}/${BASE_NAME}:${TAG}"
 
     if [ "$build" = 1 ]; then
         echo "==> Building ${ref}"
-        if [ "$name" = "$BASE_NAME" ]; then
-            run env IMAGE="$ref" bash "$here/$script"
-        else
+        if [ -n "$base_name" ]; then
+            base_ref="${REGISTRY}/${GHCR_OWNER}/${base_name}:${TAG}"
             run env IMAGE="$ref" BASE_IMAGE="$base_ref" bash "$here/$script"
+        else
+            run env IMAGE="$ref" bash "$here/$script"
         fi
     fi
 

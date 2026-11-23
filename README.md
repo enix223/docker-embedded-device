@@ -3,8 +3,11 @@
 Reproducible Docker build environments for embedded device SDKs, so the vendor
 toolchain never has to be installed on the host.
 
-The repository currently contains JieLi (Jieli Tech) SDK images under
-[`jieli/`](jieli/):
+The repository currently contains:
+
+- JieLi (Jieli Tech) SDK images under [`jieli/`](jieli/)
+- a ChipIntelli CI13XX build environment (CI1302 and the other CI13XX chips)
+  under [`chipintelli/`](chipintelli/)
 
 | Image | Contents | Disk usage |
 | --- | --- | --- |
@@ -12,6 +15,7 @@ The repository currently contains JieLi (Jieli Tech) SDK images under
 | `enix223/jieli-ac63-sdk:1.0.0` | `jieli-build` + AC63 BT SDK, patched for Linux builds | ~4.5 GB |
 | `enix223/jieli-ac791-sdk:1.0.0` | `jieli-build` + AC79 AIoT SDK, upstream unpatched | ~4.3 GB |
 | `enix223/jieli-ac792-sdk:1.0.0` | `jieli-build` + AC792N SDK, upstream unpatched | ~4.8 GB |
+| `enix223/chipintelli-ci13xx-build:1.0.0` | Ubuntu 22.04 + Nuclei RISC-V GCC 9.2.0 (`riscv-nuclei-elf-`) + build tools; no SDK | ~0.6 GB |
 
 All images are `linux/amd64` only: the toolchain binaries are x86-64 Linux ELF
 executables. Docker can emulate them on ARM hosts, but builds will be slow.
@@ -21,6 +25,12 @@ executables. Docker can emulate them on ARM hosts, but builds will be slow.
 ```
 .
 ├── deploy.sh               # build and push the images to GHCR
+├── chipintelli/
+│   └── CI13XX/
+│       ├── Dockerfile          # toolchain + build tools; SDK mounted at run time
+│       ├── build.sh            # builds the image
+│       ├── run.sh              # runs it with an SDK mounted at /sdk
+│       └── scripts/entrypoint.sh
 └── jieli/
     ├── Dockerfile              # base image: toolchain + post-build tools
     ├── Dockerfile.ac63         # AC63 SDK image
@@ -40,16 +50,20 @@ executables. Docker can emulate them on ARM hosts, but builds will be slow.
 
 ## Requirements
 
-- Docker Engine with BuildKit enabled (the Dockerfiles use the
-  `docker/dockerfile:1` syntax and `--platform linux/amd64`)
+- Docker Engine with BuildKit enabled (the JieLi Dockerfiles use the
+  `docker/dockerfile:1` syntax; all builds use `--platform linux/amd64`)
 - About 20 GB of free disk space for the images and build cache
 - Network access to:
   - `pkgman.jieliapp.com` — JieLi Linux toolchain and post-build tools
-  - `gitee.com` — SDK sources (cloned during the image build)
+  - `gitee.com` — JieLi SDK sources (cloned during the image build)
+  - `github.com` / `objects.githubusercontent.com` — Nuclei RISC-V toolchain
+    for the ChipIntelli image
 
 ## Build
 
-Build the base image first; all SDK images use it as their `FROM`:
+### JieLi
+
+Build the base image first; all JieLi SDK images use it as their `FROM`:
 
 ```bash
 cd jieli
@@ -86,6 +100,31 @@ IMAGE=myuser/jieli-ac791-sdk:dev ./build-ac791.sh
 Extra arguments are passed through to `docker build`, e.g.
 `./build-ac791.sh --no-cache`.
 
+### ChipIntelli CI13XX
+
+The CI13XX image is standalone (no base image) and contains only the build
+environment; the SDK is mounted at run time.
+
+```bash
+cd chipintelli/CI13XX
+./build.sh          # enix223/chipintelli-ci13xx-build:1.0.0
+```
+
+| Variable | Default |
+| --- | --- |
+| `IMAGE` | `enix223/chipintelli-ci13xx-build:1.0.0` |
+| `TOOLCHAIN_URL` | Nuclei RISC-V GCC 9.2.0 Linux release (`rv_linux_bare_RC_9.2.0.tar.bz2`) |
+
+Extra arguments are passed through to `docker build`. Proxy variables from
+the environment are forwarded automatically (the uppercase forms are also
+passed in lowercase, which is what `apt` reads):
+
+```bash
+HTTPS_PROXY=http://proxy:3128 ./build.sh
+# If apt also needs the proxy:
+HTTP_PROXY=http://proxy:3128 HTTPS_PROXY=http://proxy:3128 ./build.sh
+```
+
 ### SDK build notes
 
 - **AC63** — the image applies the patches in
@@ -100,6 +139,16 @@ Extra arguments are passed through to `docker build`, e.g.
   but produces `sdk.elf` and report files, not a flashable image
   (`app.bin` / `jl_isd.fw`). For flashing, use the SDK's `download_linux.c`
   flow or Jieli's IDE.
+- **ChipIntelli CI13XX** — the image ships the Nuclei RISC-V GCC 9.2.0
+  toolchain whose binary prefix (`riscv-nuclei-elf-`) is the one
+  `utils/common_head.mk` expects, and whose GCC version matches the SDK's
+  prebuilt `libs/linux/*.a`. Running `make` in a project's `project_file/`
+  directory compiles, links and produces the ELF plus `[0]code.bin`;
+  `make firmware CHIP_NAME=CI1302` additionally packs
+  `firmware/Firmware_2.0.0.bin`. Two Windows-archive quirks are handled by
+  `run.sh` through read-only overlays, without touching the checkout: the
+  bundled `tools/lame` lacks its executable bit, and the `utils/*.sh` helpers
+  have CRLF line endings that `dash` cannot parse.
 
 ## Run
 
@@ -135,6 +184,28 @@ SDK_ROOT=$HOME/source ./run.sh                       # ~/source mounted at /sdk
 SDK_ROOT=$HOME/source ./run.sh make -C /sdk/ac791-sdk ac791n_demo_demo_hello
 ```
 
+### ChipIntelli CI13XX
+
+The CI13XX image also has no SDK baked in. `run.sh` mounts a checkout at
+`/sdk`; it defaults to the SDK next to this repository, and `SDK_ROOT`
+overrides that path:
+
+```bash
+cd chipintelli/CI13XX
+
+./run.sh                                    # interactive shell in /sdk
+./run.sh bash -lc 'cd projects/offline_asr_llm_aiot_uart_sample/project_file && make -j$(nproc)'
+
+SDK_ROOT=/path/to/CI13XX_SDK_LLM_AIOT_V3.1.12 ./run.sh
+```
+
+`CHIP_NAME` defaults to `CI1302` in the image; `make firmware` packs the
+flash image into the project's `firmware/` directory:
+
+```bash
+./run.sh bash -lc 'cd projects/offline_asr_llm_aiot_uart_sample/project_file && make firmware'
+```
+
 ## Pushing the images to GHCR
 
 The images can be published to the GitHub Container Registry as
@@ -145,14 +216,17 @@ The root-level [`deploy.sh`](deploy.sh) automates the build-and-push flow:
 ```bash
 ./deploy.sh                 # build and push everything, base first
 ./deploy.sh ac791           # one target only
+./deploy.sh ci13xx          # the ChipIntelli image only
 ./deploy.sh --push-only     # push existing local images, no rebuild
 TAG=2.0.0 ./deploy.sh       # custom tag
 ./deploy.sh --help
 ```
 
 When you add a new SDK, add one line to the `IMAGES` table at the top of
-`deploy.sh` (plus its `jieli/build-*.sh` script). The steps below are the
-manual equivalent.
+`deploy.sh` (plus its build script, e.g. `jieli/build-ac793.sh` or
+`chipintelli/<series>/build.sh`). The table's fourth field names the base
+image, or is empty for standalone images. The steps below are the manual
+equivalent.
 
 ### 1. Authenticate
 
@@ -191,6 +265,11 @@ docker push ${GHCR}/jieli-ac63-sdk:1.0.0
 BASE_IMAGE=${GHCR}/jieli-build:1.0.0 \
 IMAGE=${GHCR}/jieli-ac792-sdk:1.0.0 ./build-ac792.sh
 docker push ${GHCR}/jieli-ac792-sdk:1.0.0
+
+# The ChipIntelli image is standalone:
+cd ../chipintelli/CI13XX
+IMAGE=${GHCR}/chipintelli-ci13xx-build:1.0.0 ./build.sh
+docker push ${GHCR}/chipintelli-ci13xx-build:1.0.0
 ```
 
 ### 3. Or re-tag existing local images
@@ -200,7 +279,8 @@ If the images are already built with their default names:
 ```bash
 GHCR=ghcr.io/enix223
 
-for name in jieli-build jieli-ac63-sdk jieli-ac791-sdk jieli-ac792-sdk; do
+for name in jieli-build jieli-ac63-sdk jieli-ac791-sdk jieli-ac792-sdk \
+            chipintelli-ci13xx-build; do
     docker tag "enix223/${name}:1.0.0" "${GHCR}/${name}:1.0.0"
     docker push "${GHCR}/${name}:1.0.0"
 done
@@ -240,6 +320,11 @@ docker pull ghcr.io/enix223/jieli-ac791-sdk:1.0.0
 
 IMAGE=ghcr.io/enix223/jieli-ac791-sdk:1.0.0 \
     ./run-ac791.sh make ac791n_demo_demo_hello
+
+docker pull ghcr.io/enix223/chipintelli-ci13xx-build:1.0.0
+
+IMAGE=ghcr.io/enix223/chipintelli-ci13xx-build:1.0.0 \
+    SDK_ROOT=/path/to/CI13XX_SDK_LLM_AIOT_V3.1.12 ./chipintelli/CI13XX/run.sh
 ```
 
 On another machine, run `docker login ghcr.io` first if the package is
@@ -258,5 +343,6 @@ permissions:
 
 Then log in with `docker/login-action@v3` (registry `ghcr.io`, username
 `${{ github.actor }}`, password `${{ secrets.GITHUB_TOKEN }}`) and build/push
-as above. The image builds clone from Gitee and contact
-`pkgman.jieliapp.com`, so the runner needs outbound network access to both.
+as above. The JieLi builds clone from Gitee and contact
+`pkgman.jieliapp.com`; the ChipIntelli build downloads the toolchain from
+GitHub releases, so the runner needs outbound network access to all three.
