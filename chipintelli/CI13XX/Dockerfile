@@ -13,6 +13,10 @@
 #
 # The toolchain binaries are x86-64 Linux ELF executables, so the image (and
 # the host running it) must be linux/amd64.
+#
+# The image also ships the vendor serial burner (ci_serial_tool_cli_linux) so
+# UART flashing can run inside the container; pass the serial device through
+# with `docker run --device /dev/ttyUSB0 ...`.
 # syntax=docker/dockerfile:1
 
 FROM ubuntu:22.04
@@ -64,7 +68,11 @@ RUN tmp="$(mktemp -d)" \
     && /opt/nuclei/bin/riscv-nuclei-elf-gcc --version
 
 COPY scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+# ChipIntelli serial burner (CI13XX UART bootloader protocol). It talks to a
+# serial device, so the host must pass it into the container at run time, e.g.
+#   docker run --device /dev/ttyUSB0 ... ci_serial_tool_cli_linux -h
+COPY tools/ci_serial_tool_cli_linux /usr/local/bin/ci_serial_tool_cli_linux
+RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/ci_serial_tool_cli_linux
 
 # Non-root user matching the host's UID/GID (passed by build.sh).
 RUN groupadd --gid "${GROUP_ID}" dev \

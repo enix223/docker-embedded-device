@@ -15,7 +15,7 @@ The repository currently contains:
 | `enix223/jieli-ac63-sdk:1.0.0` | `jieli-build` + AC63 BT SDK, patched for Linux builds | ~4.5 GB |
 | `enix223/jieli-ac791-sdk:1.0.0` | `jieli-build` + AC79 AIoT SDK, upstream unpatched | ~4.3 GB |
 | `enix223/jieli-ac792-sdk:1.0.0` | `jieli-build` + AC792N SDK, upstream unpatched | ~4.8 GB |
-| `enix223/chipintelli-ci13xx-build:1.0.0` | Ubuntu 22.04 + Nuclei RISC-V GCC 9.2.0 (`riscv-nuclei-elf-`) + build tools; no SDK | ~0.6 GB |
+| `enix223/chipintelli-ci13xx-build:1.0.0` | Ubuntu 22.04 + Nuclei RISC-V GCC 9.2.0 (`riscv-nuclei-elf-`) + build tools + CI13XX serial burner (`ci_serial_tool_cli_linux`); no SDK | ~0.6 GB |
 
 All images are `linux/amd64` only: the toolchain binaries are x86-64 Linux ELF
 executables. Docker can emulate them on ARM hosts, but builds will be slow.
@@ -27,10 +27,11 @@ executables. Docker can emulate them on ARM hosts, but builds will be slow.
 ├── deploy.sh               # build and push the images to GHCR
 ├── chipintelli/
 │   └── CI13XX/
-│       ├── Dockerfile          # toolchain + build tools; SDK mounted at run time
+│       ├── Dockerfile          # toolchain + build tools + burner; SDK mounted at run time
 │       ├── build.sh            # builds the image
 │       ├── run.sh              # runs it with an SDK mounted at /sdk
-│       └── scripts/entrypoint.sh
+│       ├── scripts/entrypoint.sh
+│       └── tools/ci_serial_tool_cli_linux  # vendor UART burner
 └── jieli/
     ├── Dockerfile              # base image: toolchain + post-build tools
     ├── Dockerfile.ac63         # AC63 SDK image
@@ -102,8 +103,9 @@ Extra arguments are passed through to `docker build`, e.g.
 
 ### ChipIntelli CI13XX
 
-The CI13XX image is standalone (no base image) and contains only the build
-environment; the SDK is mounted at run time.
+The CI13XX image is standalone (no base image) and contains the build
+environment plus the vendor serial burner
+(`/usr/local/bin/ci_serial_tool_cli_linux`); the SDK is mounted at run time.
 
 ```bash
 cd chipintelli/CI13XX
@@ -205,6 +207,19 @@ flash image into the project's `firmware/` directory:
 ```bash
 ./run.sh bash -lc 'cd projects/offline_asr_llm_aiot_uart_sample/project_file && make firmware'
 ```
+
+The vendor burner is on `PATH` in the image (`ci_serial_tool_cli_linux`). Pass
+the serial device into the container with `MOUNTS` to flash over UART0:
+
+```bash
+MOUNTS="--device /dev/ttyUSB0" ./run.sh \
+    ci_serial_tool_cli_linux -n /dev/ttyUSB0 -c CI1302 -b 921600 -w \
+    -f /sdk/projects/offline_asr_llm_aiot_uart_sample/firmware/Firmware_2.0.0.bin
+```
+
+The tool talks to the CI1302 ROM bootloader, so power-cycle the target board
+while it waits. If the device node is not world-writable, add the device's
+group to `MOUNTS` as well (e.g. `--group-add 20` for `dialout`).
 
 ## Pushing the images to GHCR
 
